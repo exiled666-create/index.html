@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>I Love You Nika &lt;3</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; background: #050508; color: #e8e8f0; overflow: hidden; font-family: "Courier New", Courier, monospace; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  .replay-btn { position: fixed; top: 16px; right: 16px; z-index: 10; background: rgba(255,255,255,0.08); color: #d6d6e6; border: 1px solid rgba(255,255,255,0.18); border-radius: 6px; padding: 6px 12px; font-family: inherit; font-size: 12px; cursor: pointer; }
+  .replay-btn:hover { background: rgba(255,255,255,0.16); border-color: rgba(255,255,255,0.35); }
+</style>
+</head>
+<body>
+<button class="replay-btn" id="replayBtn">Replay</button>
+<canvas id="scene"></canvas>
+<script>
+const canvas = document.getElementById("scene");
+const ctx = canvas.getContext("2d");
+const replayBtn = document.getElementById("replayBtn");
+const GLYPHS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@#$%&*+=-~?/<>[]{}";
+const STARS = Array.from({ length: 180 }, (_, i) => ({ x: ((i * 73.13) % 100) / 100, y: ((i * 41.89) % 100) / 100, r: (i % 3 === 0) ? 1.4 : 0.85, phase: i * 0.71, speed: 0.0018 + (i % 5) * 0.0004 }));
+const CODE_LINES = [
+  "70   def envelope(opening, noise):",
+  "71       \"\"\"Returns (chars, colors, mask) for the envelope with its flap opened by opening.\"\"\"",
+  "72       r, c = np.mgrid[0:ROWS, 0:COLS]",
+  "73       u = (c - EC) / EW                        # -1..1",
+  "74       v = (r - (ER - EH)) / (2 * EH)           # 0 at the top, 1 at the bottom",
+  "75       inside = (np.abs(u) <= 1) & (v >= 0) & (v <= 1)",
+  "76       tip = TIP * (1 - 2 * opening)",
+  "77       top_edge = TIP * (1 - np.abs(u))",
+  "78       bottom_edge = 1 - 0.45 * (1 - np.abs(u))",
+  "79       lum = np.zeros((ROWS, COLS))               # sides",
+  "80       lum[inside] = 0.5",
+  "81       lum[inside & (v > bottom_edge)] = 0.34   # bottom flap"
+];
+let width = 0, height = 0, dpr = 1;
+let startTime = performance.now();
+let lastFrameTime = performance.now();
+let fpsSmooth = 30;
+function resize() { dpr = Math.min(window.devicePixelRatio || 1, 2); width = window.innerWidth; height = window.innerHeight; canvas.width = Math.floor(width * dpr); canvas.height = Math.floor(height * dpr); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); }
+window.addEventListener("resize", resize);
+replayBtn.addEventListener("click", () => { startTime = performance.now(); });
+function pseudoChar(ix, iy, tBucket) { const h = Math.sin(ix * 12.9898 + iy * 78.233 + tBucket * 19.13) * 43758.5453; const idx = Math.abs(Math.floor((h - Math.floor(h)) * GLYPHS.length)) % GLYPHS.length; return GLYPHS[idx]; }
+function smoothstep(edge0, edge1, x) { const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0))); return t * t * (3 - 2 * t); }
+function evalLilies(fx, fy, bloom) {
+  const stemCurve = 0.055 * Math.sin(fy * 3.8);
+  const onStem = fy >= -0.18 && fy <= 0.85 && Math.abs(fx - stemCurve) < 0.032;
+  let onLeaf = false;
+  if (fy > 0.05 && fy < 0.46) { const lx = -0.02 - 0.52 * Math.pow((fy - 0.05) / 0.41, 1.12); const lThick = 0.068 * Math.sin(Math.PI * ((fy - 0.05) / 0.41)); if (Math.abs(fx - lx) < lThick) onLeaf = true; }
+  if (fy > 0.16 && fy < 0.58) { const rx = 0.02 + 0.54 * Math.pow((fy - 0.16) / 0.42, 1.12); const rThick = 0.068 * Math.sin(Math.PI * ((fy - 0.16) / 0.42)); if (Math.abs(fx - rx) < rThick) onLeaf = true; }
+  const blooms = [
+    { cx: 0.0,  cy: 0.80, scale: 1.48 * bloom, tilt: -0.06 },
+    { cx: -0.44, cy: 0.56, scale: 1.18 * Math.max(0, (bloom - 0.15) / 0.85), tilt: -0.52 },
+    { cx: 0.45,  cy: 0.62, scale: 1.22 * Math.max(0, (bloom - 0.20) / 0.80), tilt: 0.48 }
+  ];
+  let bestPetal = 0, isStamen = false, petalTone = 0.5;
+  for (const b of blooms) {
+    if (b.scale <= 0.02) continue;
+    const dx = (fx - b.cx) / b.scale, dy = (fy - b.cy) / b.scale;
+    const cosT = Math.cos(b.tilt), sinT = Math.sin(b.tilt);
+    const px = dx * cosT - dy * sinT, py = dx * sinT + dy * cosT;
+    const r = Math.hypot(px, py), angle = Math.atan2(py, px);
+    const petalWave = Math.cos(3 * (angle - Math.PI / 2));
+    const flare = 0.28 + 0.19 * Math.min(1, b.scale / 1.35);
+    const radiusEnvelope = flare * (0.68 + 0.48 * petalWave) * (1.0 - 0.26 * Math.pow(Math.max(0, petalWave), 2));
+    const recurveFactor = 1.0 + 0.11 * Math.max(0, -petalWave);
+    const normR = (r * recurveFactor) / Math.max(0.05, radiusEnvelope);
+    if (normR <= 1.0) {
+      const strength = (1.0 - normR * 0.42) * Math.min(1, b.scale * 1.1);
+      if (strength > bestPetal) { bestPetal = strength; petalTone = Math.max(0, Math.min(1, 0.25 + 0.75 * (1.0 - Math.abs(normR - 0.45)))); }
+    }
+    for (let s = -2; s <= 2; s++) {
+      const stAngle = Math.PI / 2 + s * 0.24, stLen = 0.21 * Math.min(1, b.scale * 1.05);
+      const sx = Math.cos(stAngle) * stLen, sy = Math.sin(stAngle) * stLen;
+      const segLen2 = sx * sx + sy * sy || 1;
+      const proj = Math.max(0, Math.min(1, (px * sx + py * sy) / segLen2));
+      if (Math.hypot(px - proj * sx, py - proj * sy) < 0.013) isStamen = true;
+    }
+  }
+  return { onStem, onLeaf, bestPetal, isStamen, petalTone };
+}
+function render(now) {
+  const dt = Math.max(0.001, (now - lastFrameTime) / 1000);
+  lastFrameTime = now;
+  fpsSmooth = fpsSmooth * 0.9 + Math.min(60, Math.max(15, 1 / dt)) * 0.1;
+  const elapsed = ((now - startTime) / 1000) % 16.5;
+  let statusText = "letter sealed", opening = 0, bloom = 0, showMessage = 0;
+  if (elapsed < 3.2) { statusText = "letter sealed"; } else if (elapsed < 6.4) { statusText = "letter opening"; opening = smoothstep(3.2, 6.4, elapsed); } else if (elapsed < 11.2) { statusText = "letter blooming"; opening = 1; bloom = smoothstep(6.4, 9.6, elapsed); } else { statusText = "i love you nika <3"; opening = 1; bloom = 1; showMessage = smoothstep(11.2, 12.2, elapsed); }
+  ctx.fillStyle = "#06060a"; ctx.fillRect(0, 0, width, height);
+  for (const st of STARS) { const twinkle = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(now * st.speed + st.phase)); ctx.fillStyle = `rgba(210, 215, 240, ${twinkle.toFixed(3)})`; ctx.beginPath(); ctx.arc(st.x * width, st.y * height, st.r, 0, Math.PI * 2); ctx.fill(); }
+  const cellW = Math.max(8, Math.min(13, Math.floor(width / 82))), cellH = Math.round(cellW * 1.45);
+  const cols = Math.floor(width / cellW), rows = Math.floor((height * 0.72) / cellH);
+  const gridLeft = Math.floor((width - cols * cellW) / 2), gridTop = Math.floor(height * 0.03);
+  const ec = cols * 0.5, er = rows * 0.52, ew = Math.min(cols * 0.28, 24), eh = Math.min(rows * 0.25, 12), tip = 0.34, tBucket = Math.floor(now / 110);
+  ctx.font = `${Math.max(9, cellH - 2)}px "Courier New", Courier, monospace`; ctx.textBaseline = "top";
+  let activeLetters = 0;
+  const envelopeFade = 1 - smoothstep(6.2, 7.6, elapsed);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const u = (c - ec) / ew, v = (r - (er - eh)) / (2 * eh);
+      const x = gridLeft + c * cellW, y = gridTop + r * cellH;
+      if (envelopeFade > 0.02 && Math.abs(u) <= 1 && v >= 0 && v <= 1) {
+        const currentTip = tip * (1 - 2 * opening), topEdge = currentTip * (1 - Math.abs(u)), bottomEdge = 1 - 0.45 * (1 - Math.abs(u));
+        const nearTopFlap = Math.abs(v - topEdge) < 0.065, nearBottomFlap = Math.abs(v - bottomEdge) < 0.065 && v > 0.45, nearSide = Math.abs(Math.abs(u) - 1) < 0.065, nearBottom = Math.abs(v - 1) < 0.065;
+        const innerGlow = opening > 0.05 && v > Math.min(topEdge, 0.2) && v < bottomEdge ? Math.max(0, 1 - Math.hypot(u * 1.15, (v - 0.45) * 1.35)) * (0.45 + 0.55 * opening) : 0;
+        if (nearTopFlap || nearBottomFlap || nearSide || nearBottom || innerGlow > 0.08) {
+          const ch = nearTopFlap ? (u < 0 ? "/" : "\\") : nearBottomFlap ? (u < 0 ? "\\" : "/") : nearSide ? "|" : nearBottom ? "-" : pseudoChar(c, r, tBucket);
+          ctx.fillStyle = innerGlow > 0.12 ? `rgba(216, 132, 255, ${((0.35 + innerGlow * 0.65) * envelopeFade).toFixed(3)})` : `rgba(185, 195, 225, ${((0.42 + 0.35 * Math.abs(Math.sin(r * 0.3 + c * 0.2))) * envelopeFade).toFixed(3)})`;
+          ctx.fillText(ch, x, y); activeLetters++;
+        }
+      }
+      if (bloom > 0.01) {
+        const fx = (c - ec) / (ew * 1.15), fy = 1.10 - (r - (er - eh * 0.6)) / (eh * 2.05);
+        const lily = evalLilies(fx, fy, bloom);
+        if (lily.isStamen) { ctx.fillStyle = `rgba(255, 198, 76, ${Math.min(1, bloom * 1.2).toFixed(3)})`; ctx.fillText("*", x, y); activeLetters++; }
+        else if (lily.bestPetal > 0.05) { const ch = pseudoChar(c, r, tBucket); const alpha = Math.min(1, lily.bestPetal * bloom * 1.15); ctx.fillStyle = `rgba(255, ${Math.round(135 + 85 * lily.petalTone)}, ${Math.round(165 + 70 * lily.petalTone)}, ${alpha.toFixed(3)})`; ctx.fillText(ch, x, y); activeLetters++; }
+        else if (lily.onStem || lily.onLeaf) { const ch = lily.onStem ? "|" : (fx < 0 ? "/" : "\\"); const alpha = Math.min(1, bloom * 1.1); ctx.fillStyle = lily.onLeaf ? `rgba(88, 214, 122, ${alpha.toFixed(3)})` : `rgba(64, 175, 98, ${alpha.toFixed(3)})`; ctx.fillText(ch, x, y); activeLetters++; }
+      }
+    }
+  }
+  if (showMessage > 0.01) { ctx.save(); const textY = gridTop + rows * cellH + 16; ctx.font = `italic bold ${Math.max(24, Math.min(44, Math.floor(width * 0.042)))}px "Georgia", "Times New Roman", serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.shadowColor = `rgba(255, 110, 155, ${(0.9 * showMessage).toFixed(3)})`; ctx.shadowBlur = 20; ctx.fillStyle = `rgba(255, 150, 182, ${showMessage.toFixed(3)})`; ctx.fillText("I Love You Nika <3", width / 2, textY); ctx.restore(); }
+  const panelTop = Math.floor(height * 0.76), leftX = Math.max(18, Math.floor(width * 0.04));
+  const displayLetters = Math.max(390, Math.min(2990, activeLetters * 7 + Math.floor(opening * 500)));
+  ctx.font = '13px "Courier New", Courier, monospace'; ctx.textAlign = "left"; ctx.textBaseline = "top";
+  ctx.fillStyle = "rgba(165, 170, 190, 0.78)"; ctx.fillText("@you - 2026", leftX, panelTop);
+  ctx.fillStyle = "rgba(225, 228, 240, 0.9)"; ctx.fillText(statusText, leftX, panelTop + 18);
+  ctx.fillStyle = "rgba(155, 160, 180, 0.72)"; ctx.fillText(`letters ${displayLetters.toLocaleString()}`, leftX, panelTop + 36);
+  ctx.fillStyle = "rgba(180, 185, 205, 0.75)"; ctx.fillText("py lilies_letter.py", leftX, panelTop + 62);
+  ctx.textAlign = "right"; ctx.fillStyle = "rgba(150, 155, 175, 0.72)"; ctx.fillText(`running ~ ${Math.round(fpsSmooth)} fps`, width - leftX, panelTop + 62);
+  ctx.textAlign = "left"; ctx.font = '11.5px "Courier New", Courier, monospace';
+  for (let i = 0; i < CODE_LINES.length; i++) { const yLine = panelTop + 84 + i * 14; if (yLine > height - 10) break; ctx.fillStyle = i === 0 ? "rgba(220, 225, 245, 0.78)" : "rgba(135, 142, 168, 0.55)"; ctx.fillText(CODE_LINES[i], leftX, yLine); }
+  requestAnimationFrame(render);
+}
+resize();
+requestAnimationFrame(render);
+</script>
+</body>
+</html>
